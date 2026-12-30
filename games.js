@@ -300,16 +300,20 @@ function gameBalloon(){
     $('#bslots').innerHTML=[...word()].map((c,i)=>`<span class="${i===pos?'on':''}">${i<pos?c:''}</span>`).join('');
     prog();
   }
-  function spawn(){
-    if(over) return;
+  // 天上还有没有够得着的、现在要用的字母
+  const hasNeed=()=>[...sky.querySelectorAll('.balloon:not(.boom)')].some(b=>b.dataset.ch===word()[pos] && b.getBoundingClientRect().top>sky.getBoundingClientRect().top+40);
+  let lastX=50;
+  function spawn(up=0){
+    if(over || sky.querySelectorAll('.balloon').length>=14) return;
     const need=word()[pos];
     const alpha='abcdefghijklmnopqrstuvwxyz';
-    const ch = Math.random()<.42 ? need : (Math.random()<.5 ? word()[Math.random()*word().length|0] : alpha[Math.random()*26|0]);
+    const ch = !hasNeed() || Math.random()<.22 ? need : (Math.random()<.6 ? word()[Math.random()*word().length|0] : alpha[Math.random()*26|0]);
     const b=document.createElement('div'); b.className='balloon'; b.textContent=ch; b.dataset.ch=ch;
-    b.style.left=(8+Math.random()*78)+'%'; b.style.background=COLORS[Math.random()*COLORS.length|0];
+    let x; do{ x=4+Math.random()*80; }while(Math.abs(x-lastX)<18); lastX=x; b.style.left=x+'%'; b.style.background=COLORS[Math.random()*COLORS.length|0];
     sky.appendChild(b);
-    const dur=5200+Math.random()*1800, start=performance.now(), H=sky.clientHeight+110, sway=Math.random()*20-10;
+    const dur=5000+Math.random()*1800, start=performance.now(), H=sky.clientHeight+110, sway=Math.random()*20-10;
     b._anim=b.animate([{transform:'translate(0,0)'},{transform:`translate(${sway}px,-${H}px)`}],{duration:dur,easing:'linear'});
+    if(up) b._anim.currentTime=dur*up; // 开局直接飘在半空，不用等
     b._anim.onfinish=()=>b.remove();
     b.onpointerdown=e=>{
       e.preventDefault(); if(over||b.classList.contains('boom')) return;
@@ -323,9 +327,9 @@ function gameBalloon(){
             sayCheck(g, words[wi].en, `${words[wi].em||''} ${words[wi].zh}`).then(sc=>{ says.push(sc);
               wi++; pos=0; over=false;
               if(wi>=words.length){ over=true; const av=avgSay(says); finishGame(starsByHearts(life),`拼对 ${words.length} 个单词，剩 ${life} 颗心${av!==null?`，跟读平均 ${av} 分`:''}`); }
-              else { drawWord(); speak(words[wi].en,'T',0.8); } });
+              else { drawWord(); fill(); speak(words[wi].en,'T',0.8); } });
           },600);
-        } else drawWord();
+        } else { drawWord(); if(!hasNeed()) spawn(.15); }
       } else {
         sfx('bad'); b.classList.add('shake'); life--; prog();
         toast(`下一个字母不是 ${b.dataset.ch} 哦`);
@@ -333,8 +337,9 @@ function gameBalloon(){
       }
     };
   }
+  const fill=()=>[.55,.42,.3,.18,.08].forEach(k=>spawn(k));
   drawWord(); gTimeout(()=>speak(words[0].en,'T',0.8),300);
-  gInterval(spawn, 750); spawn();
+  gInterval(()=>spawn(), 420); fill();
 }
 
 /* =================== 4. 青蛙过河（连词成句） =================== */

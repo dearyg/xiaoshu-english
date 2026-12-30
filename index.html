@@ -205,6 +205,8 @@
 <script src="data/g5b.js"></script>
 <script src="books.js"></script>
 <script src="audio.js"></script>
+<script src="clips/list.js"></script>
+<script src="clips.js"></script>
 <script>
 /* 教材数据在 content.js（BOOKS / CAST） */
 const UNITS = BOOKS.flatMap(b=>b.units.map(u=>(u.book=b,u)));
@@ -255,27 +257,56 @@ function loadVoices(){ voices = speechSynthesis.getVoices().filter(v=>/^en(-|_)/
 if('speechSynthesis' in window){ loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 const VOICE_PREF = { f:['Ava','Samantha','Allison','Susan','Zoe','Serena','Kate','Karen','Moira','Tessa','Google US English','Microsoft Aria','Microsoft Jenny'], m:['Evan','Nathan','Tom','Daniel','Arthur','Oliver','Alex','Aaron','Google UK English Male','Microsoft Guy'] };
 const NOVELTY=/albert|bad news|bahh|bells|boing|bubbles|cellos|wobble|eddy|flo|fred|good news|grandma|grandpa|jester|junior|kathy|organ|ralph|reed|rocko|sandy|shelley|superstar|trinoids|whisper|zarvox/i;
-const voiceRank = v => (/enhanced|premium|neural|natural|增强|高级/i.test(v.name)?10:0) + (/google/i.test(v.name)?4:0) + (/en[-_]US/i.test(v.lang)?2:/en[-_]GB/i.test(v.lang)?1:0);
+// Google 的声音要连国外服务器，国内会没声音，排到最后
+const voiceRank = v => (/enhanced|premium|neural|natural|增强|高级/i.test(v.name)?10:0) - (isRemoteGoogle(v)?50:0) + (/en[-_]US/i.test(v.lang)?2:/en[-_]GB/i.test(v.lang)?1:0);
+const isRemoteGoogle = v => /google/i.test(v.name) && v.localService===false;
 function goodVoices(){ return voices.filter(v=>!NOVELTY.test(v.name)); }
 function pickVoice(who){
   if(!voices.length) return null;
-  if(store.voice){ const v=voices.find(v=>v.name===store.voice); if(v) return v; }
-  const g=(CAST[who]&&CAST[who].g)||'f', pool=goodVoices();
+  if(store.voice){ const v=voices.find(v=>v.name===store.voice&&!badVoices.has(v.name)); if(v) return v; }
+  const g=(CAST[who]&&CAST[who].g)||'f', ok=goodVoices().filter(v=>!badVoices.has(v.name)), local=ok.filter(v=>!isRemoteGoogle(v)), pool=local.length?local:ok;
   const cand=[]; VOICE_PREF[g].forEach((n,i)=>pool.filter(v=>v.name.includes(n)).forEach(v=>cand.push({v,s:voiceRank(v)*100-i})));
   if(cand.length) return cand.sort((a,b)=>b.s-a.s)[0].v;
-  return [...pool].sort((a,b)=>voiceRank(b)-voiceRank(a))[0] || voices[0];
+  return [...pool].sort((a,b)=>voiceRank(b)-voiceRank(a))[0] || voices.find(v=>!badVoices.has(v.name)) || null;
 }
-function speak(text, who, rate){
+/* 朗读：有课本真人原音就放原音，没有才用设备自带的合成语音 */
+let speakId=0;
+async function speak(text, who, rate){
+  const id=++speakId;
+  stopClip(); if('speechSynthesis' in window) speechSynthesis.cancel();
+  const clip=await findClip(text);
+  if(id!==speakId) return;
+  if(clip && await playClip(clip, rate ? 1 : Math.min(1.25, store.rate/0.85))) return;
+  if(id!==speakId) return;
+  await speakTTS(text, who, rate, id);
+}
+const badVoices=new Set(); // 试过发不出声的声音（例如国内连不上的 Google 在线语音）
+function speakTTS(text, who, rate, id){
   return new Promise(res=>{
-    if(!('speechSynthesis' in window)){ toast('当前浏览器不支持朗读'); return res(); }
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang='en-US'; u.rate = rate || store.rate; const v=pickVoice(who); if(v) u.voice=v;
-    u.onend = u.onerror = () => res();
-    speechSynthesis.speak(u);
+    if(!('speechSynthesis' in window)){ noVoiceTip(); return res(); }
+    const attempt=n=>{
+      if(id!==speakId) return res();
+      const v=pickVoice(who), u=new SpeechSynthesisUtterance(text);
+      u.lang='en-US'; u.rate=rate||store.rate; if(v) u.voice=v;
+      let started=false, over=false, t;
+      const end=()=>{ if(over) return; over=true; clearTimeout(t); res(); };
+      const fail=()=>{ if(over) return; over=true; clearTimeout(t);
+        if(id!==speakId) return res();
+        if(v) badVoices.add(v.name);
+        speechSynthesis.cancel();
+        if(v && n<3 && voices.some(x=>!badVoices.has(x.name))) setTimeout(()=>attempt(n+1),60); else { badVoices.clear(); noVoiceTip(); res(); } };
+      u.onstart=()=>{ started=true; clearTimeout(t); };
+      u.onend=end;
+      u.onerror=e=>{ if(started || /cancel|interrupt|not-allowed/.test(e.error||'')) end(); else fail(); };
+      t=setTimeout(()=>{ if(!started) fail(); }, 2500);
+      speak._u=u; // 留住引用，避免部分浏览器提前回收导致没有结束事件
+      speechSynthesis.speak(u);
+    };
+    attempt(1);
   });
 }
-function stopSpeak(){ document.getElementById('origAudio')?.pause(); state.playing=false; state.repeat=false; if('speechSynthesis' in window) speechSynthesis.cancel(); document.querySelectorAll('.line.playing').forEach(e=>e.classList.remove('playing')); syncBottom(); }
+function noVoiceTip(){ toast('这台设备放不出英语朗读，请换 Edge 或 Chrome 浏览器打开',3200); }
+function stopSpeak(){ speakId++; stopClip(); document.getElementById('origAudio')?.pause(); state.playing=false; state.repeat=false; if('speechSynthesis' in window) speechSynthesis.cancel(); document.querySelectorAll('.line.playing').forEach(e=>e.classList.remove('playing')); syncBottom(); }
 
 /* ---------- 学习计时 ---------- */
 setInterval(()=>{ if(document.visibilityState==='visible' && state.view!=='home'){ const k=todayKey(); store.time[k]=(store.time[k]||0)+5; save(); renderHeaderStats(); } },5000);
@@ -321,7 +352,7 @@ function renderHome(){
       : `<div class="unit-card" style="justify-content:center;color:var(--muted)">📦 本册教材内容待导入</div>`}
     <p style="font-size:12px;color:var(--muted);text-align:center;margin-top:18px">学习记录保存在本机浏览器里</p>`;
   main.querySelectorAll('[data-book]').forEach(b=>b.onclick=()=>{ state.book=store.book=b.dataset.book; save(); renderHome(); });
-  main.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{ state.unit=UNITS.find(u=>u.id===b.dataset.unit); state.view='unit'; state.tab='read'; state.recite=false; state.sel=null; render(); });
+  main.querySelectorAll('[data-unit]').forEach(b=>b.onclick=()=>{ state.unit=UNITS.find(u=>u.id===b.dataset.unit); loadClips(state.unit.id); state.view='unit'; state.tab='read'; state.recite=false; state.sel=null; render(); });
 }
 
 /* ---------- 点读 ---------- */
@@ -329,7 +360,7 @@ function renderRead(){
   const u=state.unit;
   const used=[...new Set(u.say.map(l=>l.w))].filter(k=>k!=='ALL');
   main.innerHTML = `
-    <div class="speaker-banner">🔊 点击任意句子听朗读；长按选中句子后点「复读」可循环播放</div>
+    <div class="speaker-banner">${CLIP_UNITS.includes(u.id)?'🎧 点句子听课本真人原音':'🔊 点击任意句子听朗读'}；长按选中句子后点「复读」可循环播放</div>
     <div class="page ${state.recite?'recite':''} ${store.showZh?'':'nozh'}" id="page">
       <h2>${esc(u.no)} ${esc(u.title)}</h2>
       <div class="cast">${used.map(k=>`<div><span>${CAST[k].em}</span>${CAST[k].name}</div>`).join('')}</div>
@@ -546,8 +577,9 @@ function buildQuestions(key){
   if(key==='listen') return shuffle(W).slice(0,6).map(w=>({type:'listen', title:'听一听，选出你听到的单词', say:w.en, opts:shuffle([w.en,...similarWords(w.en, allW.map(x=>x.en))]), ans:w.en}));
   if(key==='spell') return shuffle(W.filter(w=>/^[A-Za-z]+$/.test(w.en))).slice(0,5).map(w=>({type:'spell', title:'听发音，拼出单词', say:w.en, hint:`${w.em||''} ${w.zh}`, word:w.en}));
   if(key==='order'){
-    const sents=u.say.flatMap(l=>l.en.split(/(?<=[.!?])\s+/)).map(s=>s.trim()).filter(s=>{const t=s.split(' '); return t.length>=3&&t.length<=9&&new Set(t.map(x=>x.toLowerCase().replace(/[^a-z']/g,''))).size>=3;});
-    return shuffle([...new Set(sents)]).slice(0,5).map(s=>({type:'order', title:'把单词排成课文里的句子', say:s, words:s.split(' '), ans:s, zh:(u.say.find(l=>l.en===s)||{}).zh}));
+    const sents=u.say.flatMap(l=>splitSent(l.en)).map(s=>s.trim()).filter(s=>{const t=s.split(' '); return t.length>=3&&t.length<=9&&new Set(t.map(x=>x.toLowerCase().replace(/[^a-z']/g,''))).size>=3;});
+    // 有真人原音的句子优先
+    return shuffle([...new Set(sents)]).sort((a,b)=>!!clipNow(b)-!!clipNow(a)).slice(0,5).map(s=>({type:'order', title:'把单词排成课文里的句子', say:s, words:s.split(' '), ans:s, zh:(u.say.find(l=>l.en===s)||{}).zh}));
   }
   if(key==='cloze'){
     const vocab=new Set(W.map(w=>w.en.toLowerCase())); const usedAns=new Set();
